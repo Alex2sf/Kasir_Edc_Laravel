@@ -1,0 +1,315 @@
+<?php
+
+namespace App\Http\Controllers\Api\V1;
+
+use App\Models\PhysicalSale;
+use App\Models\Product;
+use App\Models\StockMovement;
+use App\Services\PhysicalPosService;
+use Carbon\Carbon;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Symfony\Component\HttpKernel\Exception\ConflictHttpException;
+use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
+
+class PhysicalPosController
+{
+    public function __construct(private readonly PhysicalPosService $service) {}
+
+    public function listProducts(Request $request): JsonResponse
+    {
+        $includeInactive = $request->query('includeInactive') === 'true';
+        $query = Product::query();
+        if (! $includeInactive) {
+            $query->where('is_active', true);
+        }
+
+        $search = trim((string) $request->query('search', ''));
+        if ($search !== '') {
+            $like = "%{$search}%";
+            $query->where(function ($q) use ($like) {
+                $q->where('name', 'like', $like)
+                    ->orWhere('barcode', 'like', $like)
+                    ->orWhere('category', 'like', $like);
+            });
+        }
+
+        return response()->json($query->orderBy('name')->get());
+    }
+
+    public function listMovements(Request $request): JsonResponse
+    {
+        $query = StockMovement::with([
+            'product:id,name,barcode,category',
+            'creator:id,username,name',
+        ]);
+
+        if ($request->filled('productId')) {
+            $query->where('product_id', $request->query('productId'));
+        }
+
+        return response()->json($query->orderByDesc('created_at')->limit(200)->get());
+    }
+
+    public function findByBarcode(string $barcode): JsonResponse
+    {
+        $clean = trim($barcode);
+        $product = Product::where('barcode', $clean)->where('is_active', true)->first();
+        if (! $product) {
+            throw new NotFoundHttpException("Produk dengan barcode \"{$clean}\" tidak ditemukan");
+        }
+
+        return response()->json($product);
+    }
+
+    public function createProduct(Request $request): JsonResponse
+    {
+        $data = $request->validate([
+            'barcode' => ['nullable', 'string', 'max:64'],
+            'name' => ['required', 'string', 'max:150'],
+            'category' => ['nullable', 'string', 'max:60'],
+            'hpp' => ['required', 'integer', 'min:0'],
+            'sellPrice' => ['required', 'integer', 'min:0'],
+            'stock' => ['nullable', 'integer', 'min:0'],
+            'minStock' => ['nullable', 'integer', 'min:0'],
+        ]);
+
+        $barcode = ! empty($data['barcode']) ? trim($data['barcode']) : null;
+        if ($barcode) {
+            $existing = Product::where('barcode', $barcode)->first();
+            if ($existing) {
+                throw new ConflictHttpException("Barcode {$barcode} sudah digunakan oleh {$existing->name}");
+            }
+        }
+
+        $userId = $request->user()->id;
+
+        $product = DB::transaction(function () use ($data, $barcode, $userId) {
+            $initialStock = (int) ($data['stock'] ?? 0);
+            $prod = Product::create([
+                'barcode' => $barcode,
+                'name' => trim($data['name']),
+                'category' => ! empty($data['category']) ? trim($data['category']) : 'Umum',
+                'hpp' => (int) $data['hpp'],
+                'sell_price' => (int) $data['sellPrice'],
+                'stock' => $initialStock,
+                'min_stock' => (int) ($data['minStock'] ?? 5),
+                'is_active' => true,
+            ]);
+
+            if ($initialStock > 0) {
+                StockMovement::create([
+                    'product_id' => $prod->id,
+                    'type' => 'RESTOCK',
+                    'qty_change' => $initialStock,
+                    'stock_before' => 0,
+                    'stock_after' => $initialStock,
+                    'unit_cost' => (int) $data['hpp'],
+                    'notes' => 'Stok awal produk baru',
+                    'created_by' => $userId,
+                ]);
+            }
+
+            return $prod;
+        });
+
+        return response()->json($product, 201);
+    }
+
+    public function updateProduct(Request $request, string $id): JsonResponse
+    {
+        $product = Product::find($id);
+        if (! $product) {
+            throw new NotFoundHttpException('Produk tidak ditemukan');
+        }
+
+        $data = $request->validate([
+            'barcode' => ['nullable', 'string', 'max:64'],
+            'name' => ['sometimes', 'string', 'max:150'],
+            'category' => ['sometimes', 'string', 'max:60'],
+            'hpp' => ['sometimes', 'integer', 'min:0'],
+            'sellPrice' => ['sometimes', 'integer', 'min:0'],
+            'minStock' => ['sometimes', 'integer', 'min:0'],
+            'isActive' => ['sometimes', 'boolean'],
+        ]);
+
+        $updates = [];
+        if (array_key_exists('barcode', $data)) {
+            $barcode = $data['barcode'] !== null && trim($data['barcode']) !== '' ? trim($data['barcode']) : null;
+            if ($barcode && $barcode !== $product->barcode) {
+                $existing = Product::where('barcode', $barcode)->where('id', '!=', $id)->first();
+                if ($existing) {
+                    throw new ConflictHttpException("Barcode {$barcode} sudah digunakan oleh {$existing->name}");
+                }
+            }
+            $updates['barcode'] = $barcode;
+        }
+        if (array_key_exists('name', $data)) {
+            $updates['name'] = trim($data['name']);
+        }
+        if (array_key_exists('category', $data)) {
+            $updates['category'] = trim($data['category']) ?: 'Umum';
+        }
+        if (array_key_exists('hpp', $data)) {
+            $updates['hpp'] = (int) $data['hpp'];
+        }
+        if (array_key_exists('sellPrice', $data)) {
+            $updates['sell_price'] = (int) $data['sellPrice'];
+        }
+        if (array_key_exists('minStock', $data)) {
+            $updates['min_stock'] = (int) $data['minStock'];
+        }
+        if (array_key_exists('isActive', $data)) {
+            $updates['is_active'] = (bool) $data['isActive'];
+        }
+
+        $product->update($updates);
+
+        return response()->json($product);
+    }
+
+    public function restock(Request $request, string $id): JsonResponse
+    {
+        $data = $request->validate([
+            'qty' => ['required', 'integer', 'min:1'],
+            'unitCost' => ['nullable', 'integer', 'min:0'],
+            'notes' => ['nullable', 'string'],
+        ]);
+
+        $userId = $request->user()->id;
+
+        $product = DB::transaction(function () use ($id, $data, $userId) {
+            $prod = Product::lockForUpdate()->find($id);
+            if (! $prod) {
+                throw new NotFoundHttpException('Produk tidak ditemukan');
+            }
+
+            $stockBefore = (int) $prod->stock;
+            $qty = (int) $data['qty'];
+            $stockAfter = $stockBefore + $qty;
+            $nextHpp = array_key_exists('unitCost', $data) && $data['unitCost'] !== null
+                ? (int) $data['unitCost']
+                : (int) $prod->hpp;
+
+            $prod->update([
+                'stock' => $stockAfter,
+                'hpp' => $nextHpp,
+            ]);
+
+            StockMovement::create([
+                'product_id' => $prod->id,
+                'type' => 'RESTOCK',
+                'qty_change' => $qty,
+                'stock_before' => $stockBefore,
+                'stock_after' => $stockAfter,
+                'unit_cost' => $nextHpp,
+                'notes' => ! empty($data['notes']) ? trim($data['notes']) : 'Tambah stok',
+                'created_by' => $userId,
+            ]);
+
+            return $prod;
+        });
+
+        return response()->json($product);
+    }
+
+    public function opname(Request $request, string $id): JsonResponse
+    {
+        $data = $request->validate([
+            'actualStock' => ['required', 'integer', 'min:0'],
+            'notes' => ['nullable', 'string'],
+        ]);
+
+        $userId = $request->user()->id;
+
+        $product = DB::transaction(function () use ($id, $data, $userId) {
+            $prod = Product::lockForUpdate()->find($id);
+            if (! $prod) {
+                throw new NotFoundHttpException('Produk tidak ditemukan');
+            }
+
+            $stockBefore = (int) $prod->stock;
+            $actual = (int) $data['actualStock'];
+            $qtyChange = $actual - $stockBefore;
+
+            $prod->update(['stock' => $actual]);
+
+            StockMovement::create([
+                'product_id' => $prod->id,
+                'type' => 'OPNAME',
+                'qty_change' => $qtyChange,
+                'stock_before' => $stockBefore,
+                'stock_after' => $actual,
+                'unit_cost' => (int) $prod->hpp,
+                'notes' => ! empty($data['notes']) ? trim($data['notes']) : 'Stock opname',
+                'created_by' => $userId,
+            ]);
+
+            return $prod;
+        });
+
+        return response()->json($product);
+    }
+
+    public function listSales(Request $request): JsonResponse
+    {
+        $query = PhysicalSale::with([
+            'items',
+            'paymentAccount:id,code,name',
+            'creator:id,username,name',
+        ]);
+
+        if ($request->query('debtOnly') === 'true') {
+            $query->where('is_debt', true)->where('debt_paid', false)->where('status', 'COMPLETED');
+        }
+        if ($request->filled('from')) {
+            $from = Carbon::parse($request->query('from'), 'Asia/Jakarta')->startOfDay();
+            $query->where('sold_at', '>=', $from);
+        }
+        if ($request->filled('to')) {
+            $to = Carbon::parse($request->query('to'), 'Asia/Jakarta')->endOfDay();
+            $query->where('sold_at', '<=', $to);
+        }
+
+        return response()->json($query->orderByDesc('sold_at')->limit(200)->get());
+    }
+
+    public function createSale(Request $request): JsonResponse
+    {
+        $data = $request->validate([
+            'items' => ['required', 'array', 'min:1'],
+            'items.*.productId' => ['required', 'uuid'],
+            'items.*.qty' => ['required', 'integer', 'min:1'],
+            'paymentAccountId' => ['nullable', 'uuid'],
+            'isDebt' => ['nullable', 'boolean'],
+            'customerName' => ['nullable', 'string', 'max:120'],
+            'notes' => ['nullable', 'string'],
+        ]);
+
+        return response()->json($this->service->createSale($data, $request->user()), 201);
+    }
+
+    public function voidSale(Request $request, string $id): JsonResponse
+    {
+        $data = $request->validate([
+            'reason' => ['required', 'string'],
+            'ownerPin' => ['nullable', 'string'],
+        ]);
+
+        return response()->json(
+            $this->service->voidSale($id, $data['reason'], $request->user(), $data['ownerPin'] ?? null)
+        );
+    }
+
+    public function settleDebt(Request $request, string $id): JsonResponse
+    {
+        $data = $request->validate([
+            'paymentAccountId' => ['nullable', 'uuid'],
+        ]);
+
+        return response()->json(
+            $this->service->settleDebt($id, $data['paymentAccountId'] ?? null, $request->user())
+        );
+    }
+}
