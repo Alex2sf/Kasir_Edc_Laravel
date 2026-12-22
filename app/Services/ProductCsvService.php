@@ -18,6 +18,24 @@ class ProductCsvService
 
     private const MAX_ROWS = 2000;
 
+    /** Baris pertama yang dipindai untuk mencari header (file Excel sering diberi baris petunjuk di atas). */
+    private const HEADER_SCAN_LINES = 15;
+
+    /**
+     * Nama kolom lain yang maknanya sama dengan kolom database, setelah dinormalisasi
+     * (huruf kecil, tanpa spasi/simbol). Urutan = prioritas jika ada beberapa kolom cocok.
+     * Kolom yang tidak dikenal (grosir, IMEI, dll.) diabaikan.
+     */
+    private const ALIASES = [
+        'barcode' => ['barcode', 'kodebarcode', 'kodebarang', 'kodeproduk'],
+        'name' => ['name', 'nama', 'namaproduk', 'namabarang', 'produk', 'barang'],
+        'category' => ['category', 'jenisproduk', 'jenisbarang', 'jenis', 'kategori'],
+        'hpp' => ['hpp', 'hargabeli', 'hargamodal', 'modal'],
+        'sell_price' => ['sellprice', 'hargajual', 'harga'],
+        'stock' => ['stock', 'stok', 'jumlahstok'],
+        'min_stock' => ['minstock', 'stokminimum', 'stokmin', 'minimalstok', 'minimumstok'],
+    ];
+
     public function template(): string
     {
         return $this->toCsv([
@@ -65,7 +83,9 @@ class ProductCsvService
             if (mb_strlen($barcode) > 64) {
                 $rowErrors[] = 'barcode maksimal 64 karakter';
             }
-            if ($barcode !== '') {
+            if (preg_match('/^\d+([.,]\d+)?e\+?\d+$/i', $barcode)) {
+                $rowErrors[] = "barcode {$barcode} rusak jadi bentuk ilmiah oleh Excel (format kolom Barcode sebagai Text lalu simpan ulang CSV)";
+            } elseif ($barcode !== '') {
                 if (isset($seenBarcodes[$barcode])) {
                     $rowErrors[] = "barcode {$barcode} dobel dengan baris {$seenBarcodes[$barcode]}";
                 } else {
@@ -213,10 +233,16 @@ class ProductCsvService
             $content = mb_convert_encoding($content, 'UTF-8', 'Windows-1252');
         }
 
-        $firstLine = strtok($content, "\r\n") ?: '';
+        // Pemisah dipilih dari baris yang paling banyak mengandung pemisah (biasanya baris header).
         $delimiter = ',';
-        foreach ([';', "\t"] as $candidate) {
-            if (substr_count($firstLine, $candidate) > substr_count($firstLine, $delimiter)) {
+        $best = 0;
+        foreach ([',', ';', "\t"] as $candidate) {
+            $max = 0;
+            foreach (array_slice(preg_split('/\r\n|\r|\n/', $content) ?: [], 0, self::HEADER_SCAN_LINES) as $l) {
+                $max = max($max, substr_count($l, $candidate));
+            }
+            if ($max > $best) {
+                $best = $max;
                 $delimiter = $candidate;
             }
         }
@@ -225,7 +251,7 @@ class ProductCsvService
         fwrite($handle, $content);
         rewind($handle);
 
-        $header = null;
+        $map = null; // indeks kolom file => nama kolom database
         $rows = [];
         $line = 0;
         while (($cells = fgetcsv($handle, 0, $delimiter, '"', '')) !== false) {
@@ -234,13 +260,17 @@ class ProductCsvService
                 continue;
             }
 
-            if ($header === null) {
-                $header = array_map(fn ($h) => strtolower(trim((string) $h)), $cells);
-                if (! in_array('name', $header, true)) {
-                    fclose($handle);
-                    throw new UnprocessableEntityHttpException(
-                        'Header tidak sesuai. Kolom "name" wajib ada. Unduh format template terlebih dahulu.'
-                    );
+            if ($map === null) {
+                $map = $this->mapHeader($cells);
+                if ($map === null) {
+                    if ($line >= self::HEADER_SCAN_LINES) {
+                        fclose($handle);
+                        throw new UnprocessableEntityHttpException(
+                            'Header tidak dikenali. Kolom nama barang (name / Nama Produk) wajib ada. Unduh "Format Impor" sebagai contoh.'
+                        );
+                    }
+
+                    continue; // baris petunjuk di atas header
                 }
 
                 continue;
@@ -252,20 +282,51 @@ class ProductCsvService
             }
 
             $assoc = [];
-            foreach ($header as $i => $col) {
-                if (in_array($col, self::COLUMNS, true)) {
-                    $assoc[$col] = $this->unescapeCell((string) ($cells[$i] ?? ''));
-                }
+            foreach ($map as $i => $col) {
+                $assoc[$col] = $this->unescapeCell((string) ($cells[$i] ?? ''));
             }
             $rows[$line] = $assoc;
         }
         fclose($handle);
+
+        if ($map === null) {
+            throw new UnprocessableEntityHttpException(
+                'Header tidak dikenali. Kolom nama barang (name / Nama Produk) wajib ada. Unduh "Format Impor" sebagai contoh.'
+            );
+        }
 
         if (! $rows) {
             throw new UnprocessableEntityHttpException('File kosong, tidak ada baris barang untuk diimpor.');
         }
 
         return $rows;
+    }
+
+    /**
+     * Cocokkan sel header dengan kolom database lewat ALIASES.
+     *
+     * @return array<int, string>|null indeks kolom => nama kolom database; null jika bukan baris header (tidak ada kolom nama)
+     */
+    private function mapHeader(array $cells): ?array
+    {
+        $normalized = [];
+        foreach ($cells as $i => $cell) {
+            $normalized[$i] = preg_replace('/[^a-z0-9]/', '', strtolower(trim((string) $cell)));
+        }
+
+        $map = [];
+        foreach (self::ALIASES as $column => $aliases) {
+            foreach ($aliases as $alias) {
+                $index = array_search($alias, $normalized, true);
+                if ($index !== false && ! isset($map[$index])) {
+                    $map[$index] = $column;
+
+                    break;
+                }
+            }
+        }
+
+        return in_array('name', $map, true) ? $map : null;
     }
 
     private function toCsv(array $rows): string

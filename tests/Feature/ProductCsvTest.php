@@ -91,6 +91,61 @@ class ProductCsvTest extends TestCase
         $this->assertSame($count, Product::count());
     }
 
+    public function test_import_accepts_indonesian_headers_and_skips_instruction_rows(): void
+    {
+        // Mirip file "Produk update brilink": 3 baris petunjuk, header Indonesia, kolom yang tidak dipakai.
+        $csv = "KETIKKAN / EDIT PRODUK HANYA DI BARIS BERWARNA HIJAU,,,,,,,,,\n"
+            ."JANGAN MENGUBAH HEADER (KUNING) DAN BARIS MERAH,,,,,,,,,\n"
+            ."Kategori wajib: voucher / produk / elektronik (harus sama persis),,,,,,,,,\n"
+            ."Barcode,Nama Produk,IMEI / Serial,Kategori,Jenis Produk,Harga Beli,Harga Jual,Harga Grosir,Minimal Grosir,Stok\n"
+            ."1212447782135,PARFUME AZZAM ,,produk,PARFUME,26000,35000,33000,3,46\n"
+            ."7725588990013,PERAUT PENSIL BULAN,,produk,,1500,3000,2500,6,0\n"
+            ."0000000000250,SISIR RAMBUT KECIL,,produk,,2000,5000,0,0,7\n"
+            ."0000000000251,SISIR RAMBUT KECIL,,produk,,2500,5000,0,0,3\n";
+
+        $this->upload($csv, $this->ownerToken)->assertOk()->assertJson(['created' => 4, 'updated' => 0]);
+
+        $parfum = Product::where('barcode', '1212447782135')->firstOrFail();
+        $this->assertSame('PARFUME AZZAM', $parfum->name);
+        $this->assertSame('PARFUME', $parfum->category);
+        $this->assertSame(26000, $parfum->hpp);
+        $this->assertSame(35000, $parfum->sell_price);
+        $this->assertSame(46, $parfum->stock);
+        $this->assertSame(5, $parfum->min_stock);
+
+        $this->assertSame('Umum', Product::where('barcode', '7725588990013')->firstOrFail()->category);
+        $this->assertSame('0000000000250', Product::where('barcode', '0000000000250')->firstOrFail()->barcode);
+        $this->assertSame(2, Product::where('name', 'SISIR RAMBUT KECIL')->count());
+    }
+
+    public function test_import_recognizes_other_header_variants(): void
+    {
+        // Pemisah titik koma, header campuran huruf besar/spasi, kolom "Kategori" dipakai karena tidak ada "Jenis".
+        $csv = "Kode Barang;Nama Barang;Kategori;Modal;Harga Jual;Jumlah Stok;Stok Minimum\n"
+            ."9990001112223;Lem Kertas;ATK;1.500;3.000;12;4\n";
+
+        $this->upload($csv, $this->ownerToken)->assertOk()->assertJson(['created' => 1]);
+
+        $p = Product::where('barcode', '9990001112223')->firstOrFail();
+        $this->assertSame('Lem Kertas', $p->name);
+        $this->assertSame('ATK', $p->category);
+        $this->assertSame(1500, $p->hpp);
+        $this->assertSame(3000, $p->sell_price);
+        $this->assertSame(12, $p->stock);
+        $this->assertSame(4, $p->min_stock);
+    }
+
+    public function test_import_rejects_barcode_damaged_into_scientific_notation(): void
+    {
+        $before = Product::count();
+        $csv = "Barcode,Nama Produk,Harga Beli,Harga Jual,Stok\n"
+            ."1.21245E+12,PARFUME RUSAK,1000,2000,1\n";
+
+        $res = $this->upload($csv, $this->ownerToken)->assertStatus(422);
+        $this->assertStringContainsString('bentuk ilmiah', $res->json('message'));
+        $this->assertSame($before, Product::count());
+    }
+
     public function test_import_with_invalid_row_saves_nothing(): void
     {
         $before = Product::count();
