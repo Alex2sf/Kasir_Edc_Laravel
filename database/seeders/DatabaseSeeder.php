@@ -165,7 +165,7 @@ class DatabaseSeeder extends Seeder
             ['code' => 'TOKEN_LISTRIK', 'name' => 'Token Listrik / PLN', 'category' => 'PPOB', 'default_admin_bank' => 500, 'default_admin_agent' => 2500, 'sort_order' => 6, 'with_tiers' => false],
             ['code' => 'PDAM', 'name' => 'Tagihan PDAM', 'category' => 'PPOB', 'default_admin_bank' => 500, 'default_admin_agent' => 2500, 'sort_order' => 7, 'with_tiers' => false],
             ['code' => 'BPJS', 'name' => 'Tagihan BPJS', 'category' => 'PPOB', 'default_admin_bank' => 500, 'default_admin_agent' => 2500, 'sort_order' => 8, 'with_tiers' => false],
-            ['code' => 'TOPUP_EWALLET', 'name' => 'Top Up E-Wallet (DANA/OVO/GoPay)', 'category' => 'PPOB', 'default_admin_bank' => 500, 'default_admin_agent' => 2500, 'sort_order' => 9, 'with_tiers' => true],
+            ['code' => 'TOPUP_EWALLET', 'name' => 'Top Up E-Wallet (DANA/OVO/GoPay)', 'category' => 'TRANSFER_SETOR', 'default_admin_bank' => 500, 'default_admin_agent' => 2500, 'sort_order' => 9, 'with_tiers' => true],
         ];
 
         foreach ($catalogsData as $c) {

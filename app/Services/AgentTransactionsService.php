@@ -35,14 +35,25 @@ class AgentTransactionsService
         $nominal = (int) $dto['nominal'];
         $tierCalc = $this->adminFeesService->calculate($catalog->id, $nominal);
 
-        $adminBank = array_key_exists('adminBank', $dto) && $dto['adminBank'] !== null
+        $isTarik = $catalog->category === 'TARIK_TUNAI';
+        $isPpob = $catalog->category === 'PPOB';
+        // Hanya Setor/Transfer/Top Up E-Wallet yang memakai potongan admin bank.
+        $usesBankAdmin = ! $isTarik && ! $isPpob;
+
+        if (! $usesBankAdmin) {
+            $tierCalc['adminBank'] = 0;
+        }
+
+        $adminBank = $usesBankAdmin && array_key_exists('adminBank', $dto) && $dto['adminBank'] !== null
             ? (int) $dto['adminBank']
             : $tierCalc['adminBank'];
         $adminAgent = array_key_exists('adminAgent', $dto) && $dto['adminAgent'] !== null
             ? (int) $dto['adminAgent']
             : $tierCalc['adminAgent'];
 
-        $isCustomFee = $adminBank !== $tierCalc['adminBank'] || $adminAgent !== $tierCalc['adminAgent'];
+        // PPOB: nominal = modal, adminAgent = total bayar - modal; harga bebas, bukan tarif tetap.
+        $isCustomFee = ! $isPpob
+            && ($adminBank !== $tierCalc['adminBank'] || $adminAgent !== $tierCalc['adminAgent']);
 
         if ($isCustomFee && ! $user->hasPermission('can_manage_tariffs') && ! $user->hasPermission('can_edit_balance')) {
             $pin = (string) ($dto['ownerPin'] ?? '');
@@ -62,17 +73,21 @@ class AgentTransactionsService
             );
         }
 
-        $grossFee = $adminBank + $adminAgent;
-        $netProfit = $adminAgent;
-        $withdrawFeeMode = $catalog->category === 'TARIK_TUNAI'
+        // Biaya yang ditagih ke pelanggan hanyalah admin agen; admin bank (jika ada) ditanggung agen.
+        $grossFee = $adminAgent;
+        $withdrawFeeMode = $isTarik
             ? ($dto['withdrawFeeMode'] ?? 'DEDUCT_FROM_CASH')
             : null;
 
-        $customerTotal = $nominal + $grossFee;
-        if ($catalog->category === 'TARIK_TUNAI') {
+        if ($isTarik) {
+            $netProfit = $adminAgent;
             $customerTotal = $withdrawFeeMode === 'DEDUCT_FROM_CASH'
                 ? max(0, $nominal - $grossFee)
                 : $nominal;
+        } else {
+            // Admin bank ditanggung agen (dipotong dari profit), bukan ditambahkan ke tagihan pelanggan.
+            $netProfit = $adminAgent - $adminBank;
+            $customerTotal = $nominal + $adminAgent;
         }
 
         return DB::transaction(function () use (
@@ -166,7 +181,7 @@ class AgentTransactionsService
                     $mutations[] = [
                         'cashAccountId' => $paymentAccountId,
                         'direction' => 'IN',
-                        'amount' => $nominal + $grossFee,
+                        'amount' => $customerTotal,
                         'mutationType' => 'AGENT_TRX',
                         'referenceId' => $txRecord->id,
                         'description' => "Pembayaran {$catalog->name} ({$invoiceNo})",

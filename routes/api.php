@@ -62,6 +62,10 @@ Route::prefix('v1')->group(function () {
             Route::patch('/products/{id}', [PhysicalPosController::class, 'updateProduct']);
             Route::post('/products/{id}/restock', [PhysicalPosController::class, 'restock']);
             Route::post('/products/{id}/opname', [PhysicalPosController::class, 'opname']);
+            Route::delete('/products/{id}', [PhysicalPosController::class, 'deleteProduct']);
+            Route::get('/products-csv/template', [PhysicalPosController::class, 'productTemplate']);
+            Route::get('/products-csv/export', [PhysicalPosController::class, 'exportProducts']);
+            Route::post('/products-csv/import', [PhysicalPosController::class, 'importProducts']);
         });
 
         Route::get('/physical-sales', [PhysicalPosController::class, 'listSales']);

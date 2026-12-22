@@ -49,7 +49,7 @@ class PosLedgerTest extends TestCase
         $briInit = $bri->balance;
         $gobuyInit = $gobuy->balance;
 
-        // 1. Setor Tunai Rp 200.000 -> BRI -201.000, Laci +205.000, Profit 4.000
+        // 1. Setor Tunai Rp 200.000 -> BRI -201.000, Laci +204.000 (admin bank dipotong dari profit), Profit 3.000
         $res1 = $this->withToken($this->cashierToken)->postJson('/api/v1/agent-transactions', [
             'serviceCatalogId' => $setor->id,
             'sourceAccountId' => $bri->id,
@@ -59,12 +59,12 @@ class PosLedgerTest extends TestCase
 
         $this->assertSame(1000, $res1->json('adminBank'));
         $this->assertSame(4000, $res1->json('adminAgent'));
-        $this->assertSame(4000, $res1->json('netProfit'));
-        $this->assertSame(205000, $res1->json('customerTotal'));
+        $this->assertSame(3000, $res1->json('netProfit'));
+        $this->assertSame(204000, $res1->json('customerTotal'));
         $this->assertSame($briInit - 201000, $bri->fresh()->balance);
-        $this->assertSame($laciInit + 205000, $laci->fresh()->balance);
+        $this->assertSame($laciInit + 204000, $laci->fresh()->balance);
 
-        // 2. Tarik Tunai Rp 200.000 -> BRI +199.000, Laci -195.000
+        // 2. Tarik Tunai Rp 200.000 (tanpa admin bank) -> BRI +200.000, Laci -196.000, Profit 4.000
         $res2 = $this->withToken($this->cashierToken)->postJson('/api/v1/agent-transactions', [
             'serviceCatalogId' => $tarik->id,
             'sourceAccountId' => $bri->id,
@@ -73,9 +73,11 @@ class PosLedgerTest extends TestCase
             'withdrawFeeMode' => 'DEDUCT_FROM_CASH',
         ])->assertCreated();
 
-        $this->assertSame(195000, $res2->json('customerTotal'));
-        $this->assertSame($briInit - 2000, $bri->fresh()->balance);
-        $this->assertSame($laciInit + 10000, $laci->fresh()->balance);
+        $this->assertSame(0, $res2->json('adminBank'));
+        $this->assertSame(4000, $res2->json('netProfit'));
+        $this->assertSame(196000, $res2->json('customerTotal'));
+        $this->assertSame($briInit - 1000, $bri->fresh()->balance);
+        $this->assertSame($laciInit + 8000, $laci->fresh()->balance);
 
         // 3. PPOB Pulsa Rp 50.000 -> GoBuy -50.000, Laci +52.000, then VOID reverses both
         $res3 = $this->withToken($this->cashierToken)->postJson('/api/v1/agent-transactions', [
@@ -86,14 +88,44 @@ class PosLedgerTest extends TestCase
         ])->assertCreated();
 
         $this->assertSame($gobuyInit - 50000, $gobuy->fresh()->balance);
-        $this->assertSame($laciInit + 62000, $laci->fresh()->balance);
+        $this->assertSame($laciInit + 60000, $laci->fresh()->balance);
 
         $this->withToken($this->ownerToken)->postJson("/api/v1/agent-transactions/{$res3->json('id')}/void", [
             'reason' => 'Salah nomor pelanggan',
         ])->assertOk();
 
         $this->assertSame($gobuyInit, $gobuy->fresh()->balance);
-        $this->assertSame($laciInit + 10000, $laci->fresh()->balance);
+        $this->assertSame($laciInit + 8000, $laci->fresh()->balance);
+    }
+
+    public function test_ppob_uses_modal_and_total_bayar_without_owner_pin(): void
+    {
+        $laci = CashAccount::where('code', 'LACI_CASH')->firstOrFail();
+        $gobuy = CashAccount::where('code', 'GOBUY')->firstOrFail();
+        $pulsa = ServiceCatalog::where('code', 'PULSA')->firstOrFail();
+        $topup = ServiceCatalog::where('code', 'TOPUP_EWALLET')->firstOrFail();
+
+        $this->assertSame('TRANSFER_SETOR', $topup->category);
+
+        $laciInit = $laci->balance;
+        $gobuyInit = $gobuy->balance;
+
+        // Pulsa modal 5.025, total bayar 8.000 (adminAgent = profit 2.975), kasir tanpa PIN
+        $res = $this->withToken($this->cashierToken)->postJson('/api/v1/agent-transactions', [
+            'serviceCatalogId' => $pulsa->id,
+            'sourceAccountId' => $gobuy->id,
+            'paymentAccountId' => $laci->id,
+            'nominal' => 5025,
+            'adminBank' => 700,
+            'adminAgent' => 2975,
+        ])->assertCreated();
+
+        $this->assertSame(0, $res->json('adminBank'));
+        $this->assertSame(2975, $res->json('netProfit'));
+        $this->assertSame(8000, $res->json('customerTotal'));
+        $this->assertFalse($res->json('isCustomFee'));
+        $this->assertSame($gobuyInit - 5025, $gobuy->fresh()->balance);
+        $this->assertSame($laciInit + 8000, $laci->fresh()->balance);
     }
 
     public function test_cashier_custom_fee_requires_owner_pin_and_debt_flow(): void
@@ -138,7 +170,7 @@ class PosLedgerTest extends TestCase
             'paymentAccountId' => $laci->id,
         ])->assertOk();
 
-        $this->assertSame($laciBefore + 105000, $laci->fresh()->balance);
+        $this->assertSame($laciBefore + 104000, $laci->fresh()->balance);
     }
 
     public function test_transfer_physical_pos_and_excel_export(): void

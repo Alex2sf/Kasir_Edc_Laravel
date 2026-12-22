@@ -3,19 +3,25 @@
 namespace App\Http\Controllers\Api\V1;
 
 use App\Models\PhysicalSale;
+use App\Models\PhysicalSaleItem;
 use App\Models\Product;
 use App\Models\StockMovement;
 use App\Services\PhysicalPosService;
+use App\Services\ProductCsvService;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Http\Response;
 use Illuminate\Support\Facades\DB;
 use Symfony\Component\HttpKernel\Exception\ConflictHttpException;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 
 class PhysicalPosController
 {
-    public function __construct(private readonly PhysicalPosService $service) {}
+    public function __construct(
+        private readonly PhysicalPosService $service,
+        private readonly ProductCsvService $csv,
+    ) {}
 
     public function listProducts(Request $request): JsonResponse
     {
@@ -167,6 +173,69 @@ class PhysicalPosController
         $product->update($updates);
 
         return response()->json($product);
+    }
+
+    public function deleteProduct(string $id): JsonResponse
+    {
+        $product = Product::find($id);
+        if (! $product) {
+            throw new NotFoundHttpException('Produk tidak ditemukan');
+        }
+
+        // Produk yang pernah terjual dipertahankan (riwayat nota & laba) dan hanya disembunyikan.
+        if (PhysicalSaleItem::where('product_id', $id)->exists()) {
+            $product->update(['is_active' => false]);
+
+            return response()->json([
+                'deleted' => false,
+                'archived' => true,
+                'message' => "{$product->name} punya riwayat penjualan, jadi diarsipkan (tidak tampil di kasir) dan tidak dihapus permanen.",
+            ]);
+        }
+
+        $name = $product->name;
+        $product->delete();
+
+        return response()->json([
+            'deleted' => true,
+            'archived' => false,
+            'message' => "{$name} dihapus permanen.",
+        ]);
+    }
+
+    public function productTemplate(): Response
+    {
+        return $this->csvResponse($this->csv->template(), 'template-data-barang.csv');
+    }
+
+    public function exportProducts(): Response
+    {
+        return $this->csvResponse(
+            $this->csv->export(),
+            'data-barang-'.now('Asia/Jakarta')->format('Ymd-His').'.csv'
+        );
+    }
+
+    public function importProducts(Request $request): JsonResponse
+    {
+        $request->validate([
+            'file' => ['required', 'file', 'max:2048', 'extensions:csv,txt'],
+        ]);
+
+        $result = $this->csv->import(
+            (string) file_get_contents($request->file('file')->getRealPath()),
+            $request->user()
+        );
+
+        return response()->json($result);
+    }
+
+    private function csvResponse(string $csv, string $filename): Response
+    {
+        return response($csv, 200, [
+            'Content-Type' => 'text/csv; charset=UTF-8',
+            'Content-Disposition' => "attachment; filename=\"{$filename}\"",
+        ]);
     }
 
     public function restock(Request $request, string $id): JsonResponse
