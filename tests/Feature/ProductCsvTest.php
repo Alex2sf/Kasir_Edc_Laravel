@@ -44,7 +44,7 @@ class ProductCsvTest extends TestCase
     {
         $template = $this->withToken($this->ownerToken)->get('/api/v1/products-csv/template');
         $template->assertOk();
-        $this->assertStringContainsString('barcode,name,category,hpp,sell_price,stock,min_stock', $template->getContent());
+        $this->assertStringContainsString('barcode,name,category,hpp,sell_price,stock,min_stock,wholesale_price,wholesale_min_qty', $template->getContent());
 
         $export = $this->withToken($this->ownerToken)->get('/api/v1/products-csv/export');
         $export->assertOk();
@@ -112,10 +112,34 @@ class ProductCsvTest extends TestCase
         $this->assertSame(35000, $parfum->sell_price);
         $this->assertSame(46, $parfum->stock);
         $this->assertSame(5, $parfum->min_stock);
+        $this->assertSame(33000, $parfum->wholesale_price);
+        $this->assertSame(3, $parfum->wholesale_min_qty);
 
         $this->assertSame('Umum', Product::where('barcode', '7725588990013')->firstOrFail()->category);
         $this->assertSame('0000000000250', Product::where('barcode', '0000000000250')->firstOrFail()->barcode);
         $this->assertSame(2, Product::where('name', 'SISIR RAMBUT KECIL')->count());
+    }
+
+    public function test_import_warns_about_suspicious_wholesale_and_keeps_existing_values(): void
+    {
+        $csv = "Barcode,Nama Produk,Harga Beli,Harga Jual,Harga Grosir,Minimal Grosir,Stok\n"
+            ."111,GROSIR SALAH KETIK,20050,30000,2900,3,5\n"
+            ."222,GROSIR TANPA MINIMAL,5000,10000,9000,0,5\n"
+            ."333,GROSIR BENAR,5000,10000,8000,6,5\n";
+
+        $res = $this->upload($csv, $this->ownerToken)->assertOk()->assertJson(['created' => 3]);
+        $this->assertCount(2, $res->json('warnings'));
+        $this->assertStringContainsString('di bawah modal', $res->json('warnings.0'));
+
+        $this->assertSame(0, Product::where('barcode', '111')->firstOrFail()->wholesale_price);
+        $this->assertFalse(Product::where('barcode', '222')->firstOrFail()->hasWholesale());
+        $this->assertTrue(Product::where('barcode', '333')->firstOrFail()->hasWholesale());
+
+        // File tanpa kolom grosir tidak menghapus harga grosir yang sudah tersimpan.
+        $this->upload("Barcode,Nama Produk,Harga Jual\n333,GROSIR BENAR,11000\n", $this->ownerToken)
+            ->assertOk()->assertJson(['updated' => 1, 'warnings' => []]);
+        $p = Product::where('barcode', '333')->firstOrFail();
+        $this->assertSame([11000, 8000, 6, 5], [$p->sell_price, $p->wholesale_price, $p->wholesale_min_qty, $p->stock]);
     }
 
     public function test_import_recognizes_other_header_variants(): void

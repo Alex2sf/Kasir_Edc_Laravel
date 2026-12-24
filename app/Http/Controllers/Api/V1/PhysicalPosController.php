@@ -77,6 +77,8 @@ class PhysicalPosController
             'category' => ['nullable', 'string', 'max:60'],
             'hpp' => ['required', 'integer', 'min:0'],
             'sellPrice' => ['required', 'integer', 'min:0'],
+            'wholesalePrice' => ['nullable', 'integer', 'min:0'],
+            'wholesaleMinQty' => ['nullable', 'integer', 'min:0'],
             'stock' => ['nullable', 'integer', 'min:0'],
             'minStock' => ['nullable', 'integer', 'min:0'],
         ]);
@@ -99,6 +101,8 @@ class PhysicalPosController
                 'category' => ! empty($data['category']) ? trim($data['category']) : 'Umum',
                 'hpp' => (int) $data['hpp'],
                 'sell_price' => (int) $data['sellPrice'],
+                'wholesale_price' => (int) ($data['wholesalePrice'] ?? 0),
+                'wholesale_min_qty' => (int) ($data['wholesaleMinQty'] ?? 0),
                 'stock' => $initialStock,
                 'min_stock' => (int) ($data['minStock'] ?? 5),
                 'is_active' => true,
@@ -136,6 +140,8 @@ class PhysicalPosController
             'category' => ['sometimes', 'string', 'max:60'],
             'hpp' => ['sometimes', 'integer', 'min:0'],
             'sellPrice' => ['sometimes', 'integer', 'min:0'],
+            'wholesalePrice' => ['sometimes', 'integer', 'min:0'],
+            'wholesaleMinQty' => ['sometimes', 'integer', 'min:0'],
             'minStock' => ['sometimes', 'integer', 'min:0'],
             'isActive' => ['sometimes', 'boolean'],
         ]);
@@ -162,6 +168,12 @@ class PhysicalPosController
         }
         if (array_key_exists('sellPrice', $data)) {
             $updates['sell_price'] = (int) $data['sellPrice'];
+        }
+        if (array_key_exists('wholesalePrice', $data)) {
+            $updates['wholesale_price'] = (int) $data['wholesalePrice'];
+        }
+        if (array_key_exists('wholesaleMinQty', $data)) {
+            $updates['wholesale_min_qty'] = (int) $data['wholesaleMinQty'];
         }
         if (array_key_exists('minStock', $data)) {
             $updates['min_stock'] = (int) $data['minStock'];
@@ -350,6 +362,7 @@ class PhysicalPosController
             'items' => ['required', 'array', 'min:1'],
             'items.*.productId' => ['required', 'uuid'],
             'items.*.qty' => ['required', 'integer', 'min:1'],
+            'items.*.priceType' => ['nullable', 'in:RETAIL,WHOLESALE'],
             'paymentAccountId' => ['nullable', 'uuid'],
             'isDebt' => ['nullable', 'boolean'],
             'customerName' => ['nullable', 'string', 'max:120'],

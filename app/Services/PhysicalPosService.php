@@ -37,13 +37,19 @@ class PhysicalPosService
         }
 
         $merged = [];
+        $priceTypes = [];
         foreach ($dto['items'] as $item) {
             $pid = $item['productId'];
+            $priceType = $item['priceType'] ?? 'RETAIL';
+            if (($priceTypes[$pid] ?? $priceType) !== $priceType) {
+                throw new BadRequestHttpException('Satu barang tidak bisa memakai harga eceran dan grosir sekaligus');
+            }
+            $priceTypes[$pid] = $priceType;
             $merged[$pid] = ($merged[$pid] ?? 0) + (int) $item['qty'];
         }
         ksort($merged);
 
-        return DB::transaction(function () use ($merged, $dto, $isDebt, $customerName, $user) {
+        return DB::transaction(function () use ($merged, $priceTypes, $dto, $isDebt, $customerName, $user) {
             $productIds = array_keys($merged);
             $products = Product::whereIn('id', $productIds)
                 ->where('is_active', true)
@@ -73,7 +79,16 @@ class PhysicalPosService
                 }
 
                 $hpp = (int) $product->hpp;
-                $sellPrice = (int) $product->sell_price;
+                $isWholesale = $priceTypes[$pid] === 'WHOLESALE';
+                if ($isWholesale && ! $product->hasWholesale()) {
+                    throw new BadRequestHttpException("{$product->name} tidak punya harga grosir");
+                }
+                if ($isWholesale && $qty < $product->wholesale_min_qty) {
+                    throw new BadRequestHttpException(
+                        "Harga grosir {$product->name} minimal {$product->wholesale_min_qty} pcs (dibeli {$qty})"
+                    );
+                }
+                $sellPrice = (int) ($isWholesale ? $product->wholesale_price : $product->sell_price);
                 $lineSubtotal = $sellPrice * $qty;
                 $lineHpp = $hpp * $qty;
                 $lineProfit = $lineSubtotal - $lineHpp;
@@ -86,6 +101,7 @@ class PhysicalPosService
                     'product' => $product,
                     'qty' => $qty,
                     'hpp' => $hpp,
+                    'priceType' => $priceTypes[$pid],
                     'sellPrice' => $sellPrice,
                     'lineSubtotal' => $lineSubtotal,
                     'lineProfit' => $lineProfit,
@@ -131,6 +147,7 @@ class PhysicalPosService
                     'product_name' => $prod->name,
                     'qty' => $row['qty'],
                     'hpp' => $row['hpp'],
+                    'price_type' => $row['priceType'],
                     'sell_price' => $row['sellPrice'],
                     'subtotal' => $row['lineSubtotal'],
                     'profit' => $row['lineProfit'],

@@ -14,7 +14,7 @@ use Symfony\Component\HttpKernel\Exception\UnprocessableEntityHttpException;
  */
 class ProductCsvService
 {
-    public const COLUMNS = ['barcode', 'name', 'category', 'hpp', 'sell_price', 'stock', 'min_stock'];
+    public const COLUMNS = ['barcode', 'name', 'category', 'hpp', 'sell_price', 'stock', 'min_stock', 'wholesale_price', 'wholesale_min_qty'];
 
     private const MAX_ROWS = 2000;
 
@@ -24,7 +24,7 @@ class ProductCsvService
     /**
      * Nama kolom lain yang maknanya sama dengan kolom database, setelah dinormalisasi
      * (huruf kecil, tanpa spasi/simbol). Urutan = prioritas jika ada beberapa kolom cocok.
-     * Kolom yang tidak dikenal (grosir, IMEI, dll.) diabaikan.
+     * Kolom yang tidak dikenal (IMEI, dll.) diabaikan.
      */
     private const ALIASES = [
         'barcode' => ['barcode', 'kodebarcode', 'kodebarang', 'kodeproduk'],
@@ -34,13 +34,15 @@ class ProductCsvService
         'sell_price' => ['sellprice', 'hargajual', 'harga'],
         'stock' => ['stock', 'stok', 'jumlahstok'],
         'min_stock' => ['minstock', 'stokminimum', 'stokmin', 'minimalstok', 'minimumstok'],
+        'wholesale_price' => ['wholesaleprice', 'hargagrosir', 'grosir'],
+        'wholesale_min_qty' => ['wholesaleminqty', 'minimalgrosir', 'minimumgrosir', 'mingrosir', 'minimalbeligrosir'],
     ];
 
     public function template(): string
     {
         return $this->toCsv([
-            ['8991001000011', 'Contoh Kartu Perdana 3GB', 'Kartu Perdana', 18000, 25000, 25, 5],
-            ['', 'Contoh Barang Tanpa Barcode', 'Umum', 3000, 5000, 10, 3],
+            ['8991001000011', 'Contoh Kartu Perdana 3GB', 'Kartu Perdana', 18000, 25000, 25, 5, 22000, 6],
+            ['', 'Contoh Barang Tanpa Barcode', 'Umum', 3000, 5000, 10, 3, 0, 0],
         ]);
     }
 
@@ -54,13 +56,15 @@ class ProductCsvService
             (int) $p->sell_price,
             (int) $p->stock,
             (int) $p->min_stock,
+            (int) $p->wholesale_price,
+            (int) $p->wholesale_min_qty,
         ])->all();
 
         return $this->toCsv($rows);
     }
 
     /**
-     * @return array{created:int, updated:int}
+     * @return array{created:int, updated:int, warnings:list<string>}
      */
     public function import(string $content, User $user): array
     {
@@ -99,7 +103,7 @@ class ProductCsvService
             }
 
             $numbers = [];
-            foreach (['hpp', 'sell_price', 'stock', 'min_stock'] as $field) {
+            foreach (['hpp', 'sell_price', 'stock', 'min_stock', 'wholesale_price', 'wholesale_min_qty'] as $field) {
                 $raw = trim((string) ($row[$field] ?? ''));
                 if ($raw === '') {
                     $numbers[$field] = null;
@@ -140,6 +144,7 @@ class ProductCsvService
         return DB::transaction(function () use ($clean, $user) {
             $created = 0;
             $updated = 0;
+            $warnings = [];
 
             foreach ($clean as $row) {
                 $product = null;
@@ -150,6 +155,16 @@ class ProductCsvService
                         ->orderByDesc('is_active')
                         ->lockForUpdate()
                         ->first();
+                }
+
+                // Grosir di bawah modal hampir pasti salah ketik: barang tetap masuk, harga grosirnya tidak dipakai.
+                $hppNow = $row['hpp'] ?? (int) ($product->hpp ?? 0);
+                if ($row['wholesale_price'] > 0 && $row['wholesale_price'] < $hppNow) {
+                    $warnings[] = "Baris {$row['line']} {$row['name']}: harga grosir {$row['wholesale_price']} di bawah modal {$hppNow}, grosir tidak dipakai";
+                    $row['wholesale_price'] = null;
+                    $row['wholesale_min_qty'] = null;
+                } elseif ($row['wholesale_price'] > 0 && ! ($row['wholesale_min_qty'] ?? $product?->wholesale_min_qty)) {
+                    $warnings[] = "Baris {$row['line']} {$row['name']}: minimal grosir kosong, grosir belum aktif";
                 }
 
                 if ($product) {
@@ -168,6 +183,12 @@ class ProductCsvService
                     }
                     if ($row['min_stock'] !== null) {
                         $updates['min_stock'] = $row['min_stock'];
+                    }
+                    if ($row['wholesale_price'] !== null) {
+                        $updates['wholesale_price'] = $row['wholesale_price'];
+                    }
+                    if ($row['wholesale_min_qty'] !== null) {
+                        $updates['wholesale_min_qty'] = $row['wholesale_min_qty'];
                     }
 
                     $stockBefore = (int) $product->stock;
@@ -201,6 +222,8 @@ class ProductCsvService
                     'sell_price' => $row['sell_price'] ?? 0,
                     'stock' => $stock,
                     'min_stock' => $row['min_stock'] ?? 5,
+                    'wholesale_price' => $row['wholesale_price'] ?? 0,
+                    'wholesale_min_qty' => $row['wholesale_min_qty'] ?? 0,
                     'is_active' => true,
                 ]);
 
@@ -219,7 +242,7 @@ class ProductCsvService
                 $created++;
             }
 
-            return ['created' => $created, 'updated' => $updated];
+            return ['created' => $created, 'updated' => $updated, 'warnings' => $warnings];
         });
     }
 
