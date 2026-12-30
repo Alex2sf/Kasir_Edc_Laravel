@@ -19,6 +19,8 @@ class AgentTransaction extends CamelCaseModel
             'is_debt' => 'boolean',
             'debt_paid' => 'boolean',
             'debt_paid_at' => 'datetime',
+            'cash_pending' => 'boolean',
+            'cash_taken_at' => 'datetime',
             'voided_at' => 'datetime',
             'transacted_at' => 'datetime',
         ];

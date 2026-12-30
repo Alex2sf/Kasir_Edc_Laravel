@@ -224,7 +224,7 @@ class PosLedgerTest extends TestCase
 
         $this->withToken($this->ownerToken)->getJson('/api/v1/service-catalogs')
             ->assertOk()
-            ->assertJsonCount(9);
+            ->assertJsonCount(12);
 
         $excel = $this->withToken($this->ownerToken)->get('/api/v1/reports/export-excel');
         $excel->assertOk();

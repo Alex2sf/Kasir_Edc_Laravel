@@ -6,6 +6,7 @@ use App\Models\PhysicalSale;
 use App\Models\PhysicalSaleItem;
 use App\Models\Product;
 use App\Models\StockMovement;
+use App\Services\LedgerService;
 use App\Services\PhysicalPosService;
 use App\Services\ProductCsvService;
 use Carbon\Carbon;
@@ -21,6 +22,7 @@ class PhysicalPosController
     public function __construct(
         private readonly PhysicalPosService $service,
         private readonly ProductCsvService $csv,
+        private readonly LedgerService $ledgerService,
     ) {}
 
     public function listProducts(Request $request): JsonResponse
@@ -295,6 +297,69 @@ class PhysicalPosController
         return response()->json($product);
     }
 
+    /** Belanja stok banyak barang sekaligus: stok bertambah dan harga diperbarui, semua atau tidak sama sekali. */
+    public function restockBatch(Request $request): JsonResponse
+    {
+        $data = $request->validate([
+            'cashAccountId' => ['required', 'uuid'],
+            'items' => ['required', 'array', 'min:1', 'max:200'],
+            'items.*.productId' => ['required', 'uuid', 'distinct'],
+            'items.*.qty' => ['required', 'integer', 'min:1'],
+            'items.*.hpp' => ['required', 'integer', 'min:0'],
+            'items.*.sellPrice' => ['required', 'integer', 'min:0'],
+            'items.*.wholesalePrice' => ['required', 'integer', 'min:0'],
+            'items.*.wholesaleMinQty' => ['required', 'integer', 'min:0'],
+        ]);
+
+        $userId = $request->user()->id;
+
+        DB::transaction(function () use ($data, $userId) {
+            $total = 0;
+            foreach ($data['items'] as $item) {
+                $prod = Product::lockForUpdate()->find($item['productId']);
+                if (! $prod) {
+                    throw new NotFoundHttpException('Produk tidak ditemukan');
+                }
+
+                $stockBefore = (int) $prod->stock;
+                $stockAfter = $stockBefore + (int) $item['qty'];
+
+                $prod->update([
+                    'stock' => $stockAfter,
+                    'hpp' => (int) $item['hpp'],
+                    'sell_price' => (int) $item['sellPrice'],
+                    'wholesale_price' => (int) $item['wholesalePrice'],
+                    'wholesale_min_qty' => (int) $item['wholesaleMinQty'],
+                ]);
+
+                StockMovement::create([
+                    'product_id' => $prod->id,
+                    'type' => 'RESTOCK',
+                    'qty_change' => (int) $item['qty'],
+                    'stock_before' => $stockBefore,
+                    'stock_after' => $stockAfter,
+                    'unit_cost' => (int) $item['hpp'],
+                    'notes' => 'Belanja stok',
+                    'created_by' => $userId,
+                ]);
+
+                $total += (int) $item['qty'] * (int) $item['hpp'];
+            }
+
+            // Belanja toko: kas berkurang, profit tetap. Saldo kurang = stok juga batal tersimpan.
+            $this->ledgerService->applyMutations([[
+                'cashAccountId' => $data['cashAccountId'],
+                'direction' => 'OUT',
+                'amount' => $total,
+                'mutationType' => 'OPERATIONAL_OUT',
+                'description' => 'Belanja stok '.count($data['items']).' barang',
+                'createdBy' => $userId,
+            ]]);
+        });
+
+        return response()->json(['updated' => count($data['items'])]);
+    }
+
     public function opname(Request $request, string $id): JsonResponse
     {
         $data = $request->validate([
@@ -363,6 +428,7 @@ class PhysicalPosController
             'items.*.productId' => ['required', 'uuid'],
             'items.*.qty' => ['required', 'integer', 'min:1'],
             'items.*.priceType' => ['nullable', 'in:RETAIL,WHOLESALE'],
+            'paidAmount' => ['nullable', 'integer', 'min:0'],
             'paymentAccountId' => ['nullable', 'uuid'],
             'isDebt' => ['nullable', 'boolean'],
             'customerName' => ['nullable', 'string', 'max:120'],

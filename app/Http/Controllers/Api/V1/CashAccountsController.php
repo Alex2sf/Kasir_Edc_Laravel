@@ -3,7 +3,9 @@
 namespace App\Http\Controllers\Api\V1;
 
 use App\Models\AccountMutation;
+use App\Models\AgentTransaction;
 use App\Models\CashAccount;
+use App\Models\PhysicalSale;
 use App\Services\LedgerService;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
@@ -69,21 +71,22 @@ class CashAccountsController
         ]);
 
         $code = strtoupper(trim($data['code']));
-        if (CashAccount::where('code', $code)->exists()) {
+        $existing = CashAccount::where('code', $code)->first();
+        if ($existing?->is_active) {
             throw new ConflictHttpException("Kode akun {$code} sudah terdaftar");
         }
 
         $userId = $request->user()->id;
 
-        $account = DB::transaction(function () use ($data, $code, $userId) {
-            $acc = CashAccount::create([
-                'code' => $code,
+        $account = DB::transaction(function () use ($data, $code, $userId, $existing) {
+            // Kode milik akun yang pernah dihapus: akun lamanya diaktifkan lagi beserta riwayatnya.
+            $acc = $existing ?? new CashAccount(['code' => $code, 'balance' => 0]);
+            $acc->fill([
                 'name' => trim($data['name']),
                 'type' => $data['type'],
-                'balance' => 0,
                 'sort_order' => $data['sortOrder'] ?? 99,
                 'is_active' => true,
-            ]);
+            ])->save();
 
             $init = (int) ($data['initialBalance'] ?? 0);
             if ($init > 0) {
@@ -134,6 +137,37 @@ class CashAccountsController
         $account->update($updates);
 
         return response()->json($account);
+    }
+
+    public function destroy(string $id): JsonResponse
+    {
+        return DB::transaction(function () use ($id) {
+            $acc = CashAccount::lockForUpdate()->find($id);
+            if (! $acc || ! $acc->is_active) {
+                throw new NotFoundHttpException('Akun kas tidak ditemukan');
+            }
+            if ($acc->code === 'LACI_CASH') {
+                throw new BadRequestHttpException('Laci Kas adalah akun utama dan tidak bisa dihapus');
+            }
+            if ((int) $acc->balance !== 0) {
+                throw new BadRequestHttpException("Saldo {$acc->name} harus Rp 0 dulu sebelum dihapus");
+            }
+            if (AgentTransaction::where('payment_account_id', $id)
+                ->where('cash_pending', true)
+                ->where('status', 'COMPLETED')
+                ->exists()) {
+                throw new BadRequestHttpException("Masih ada cash tarik tunai yang belum diambil dari {$acc->name}");
+            }
+
+            // Akun yang punya riwayat hanya disembunyikan supaya laporan lama tetap utuh.
+            $used = AccountMutation::where('cash_account_id', $id)->exists()
+                || AgentTransaction::where('source_account_id', $id)->orWhere('payment_account_id', $id)->exists()
+                || PhysicalSale::where('payment_account_id', $id)->exists();
+
+            $used ? $acc->update(['is_active' => false]) : $acc->delete();
+
+            return response()->json(['success' => true, 'archived' => $used]);
+        });
     }
 
     public function adjustInitial(Request $request, string $id): JsonResponse
@@ -241,7 +275,7 @@ class CashAccountsController
     {
         $data = $request->validate([
             'cashAccountId' => ['required', 'uuid'],
-            'type' => ['required', 'in:OPERATIONAL_IN,OPERATIONAL_OUT'],
+            'type' => ['required', 'in:OPERATIONAL_IN,OPERATIONAL_OUT,OPERATIONAL_EXPENSE'],
             'amount' => ['required', 'integer', 'min:1'],
             'description' => ['required', 'string'],
         ]);

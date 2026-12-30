@@ -108,6 +108,14 @@ class PhysicalPosService
                 ];
             }
 
+            // Hanya untuk struk dan kembalian; yang masuk kas tetap sebesar subtotal.
+            $paidAmount = $isDebt ? null : ($dto['paidAmount'] ?? null);
+            if ($paidAmount !== null && $paidAmount < $subtotal) {
+                throw new BadRequestHttpException(
+                    'Uang bayar kurang Rp '.number_format($subtotal - $paidAmount, 0, ',', '.')
+                );
+            }
+
             $paymentAccountId = $dto['paymentAccountId'] ?? null;
             if (! $isDebt && ! $paymentAccountId) {
                 $laci = CashAccount::where('code', 'LACI_CASH')->first();
@@ -122,6 +130,7 @@ class PhysicalPosService
                 'invoice_no' => $invoiceNo,
                 'payment_account_id' => $isDebt ? null : $paymentAccountId,
                 'subtotal' => $subtotal,
+                'paid_amount' => $paidAmount,
                 'total_hpp' => $totalHpp,
                 'total_profit' => $totalProfit,
                 'is_debt' => $isDebt,

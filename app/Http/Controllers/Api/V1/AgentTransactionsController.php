@@ -30,6 +30,9 @@ class AgentTransactionsController
         if ($request->query('debtOnly') === 'true') {
             $query->where('is_debt', true)->where('debt_paid', false)->where('status', 'COMPLETED');
         }
+        if ($request->query('cashPendingOnly') === 'true') {
+            $query->where('cash_pending', true)->where('status', 'COMPLETED');
+        }
         if ($request->filled('from')) {
             $from = Carbon::parse($request->query('from'), 'Asia/Jakarta')->startOfDay();
             $query->where('transacted_at', '>=', $from);
@@ -48,7 +51,7 @@ class AgentTransactionsController
     {
         $data = $request->validate([
             'serviceCatalogId' => ['required', 'uuid'],
-            'sourceAccountId' => ['required', 'uuid'],
+            'sourceAccountId' => ['nullable', 'uuid'],
             'paymentAccountId' => ['nullable', 'uuid'],
             'nominal' => ['required', 'integer', 'min:1'],
             'adminBank' => ['nullable', 'integer', 'min:0'],
@@ -56,6 +59,7 @@ class AgentTransactionsController
             'ownerPin' => ['nullable', 'string'],
             'withdrawFeeMode' => ['nullable', 'in:SEPARATE_CASH,DEDUCT_FROM_CASH'],
             'isDebt' => ['nullable', 'boolean'],
+            'cashPending' => ['nullable', 'boolean'],
             'customerName' => ['nullable', 'string', 'max:120'],
             'referenceNo' => ['nullable', 'string', 'max:120'],
             'notes' => ['nullable', 'string'],
@@ -76,6 +80,11 @@ class AgentTransactionsController
         return response()->json(
             $this->service->voidTransaction($id, $data['reason'], $request->user(), $data['ownerPin'] ?? null)
         );
+    }
+
+    public function handOverCash(Request $request, string $id): JsonResponse
+    {
+        return response()->json($this->service->handOverCash($id, $request->user()));
     }
 
     public function settleDebt(Request $request, string $id): JsonResponse

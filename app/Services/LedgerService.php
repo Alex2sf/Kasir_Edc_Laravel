@@ -45,6 +45,12 @@ class LedgerService
             if (! $accounts->has($id)) {
                 throw new NotFoundHttpException("Akun kas {$id} tidak ditemukan");
             }
+            if (! $accounts->get($id)->is_active) {
+                $acc = $accounts->get($id);
+                throw new BadRequestHttpException(
+                    "Akun {$acc->name} sudah dihapus. Buat lagi lewat Akun Baru dengan kode {$acc->code} untuk memakainya"
+                );
+            }
         }
 
         $created = [];

@@ -75,6 +75,11 @@ class DashboardReportsController
 
         $wibDate = fn ($dt) => Carbon::parse($dt)->timezone('Asia/Jakarta')->format('Y-m-d');
 
+        // Hanya biaya operasional yang mengurangi profit; belanja toko (OPERATIONAL_OUT) tidak.
+        $expenses = AccountMutation::where('mutation_type', 'OPERATIONAL_EXPENSE')
+            ->where('mutated_at', '>=', $monthStart)
+            ->get();
+
         $agentTodayList = $agentTxs->filter(fn ($t) => $wibDate($t->transacted_at) === $todayStr);
         $agentMonthList = $agentTxs->filter(fn ($t) => str_starts_with($wibDate($t->transacted_at), $monthPrefix));
         $physicalTodayList = $physicalSales->filter(fn ($s) => $wibDate($s->sold_at) === $todayStr);
@@ -140,6 +145,10 @@ class DashboardReportsController
                 'month' => array_merge($calcPhysical($physicalMonthList), ['unpaidDebt' => $physicalUnpaidTotal]),
             ],
             'dailyChart' => array_values($dailyMap),
+            'operationalExpense' => [
+                'today' => (int) $expenses->filter(fn ($m) => $wibDate($m->mutated_at) === $todayStr)->sum('amount'),
+                'month' => (int) $expenses->filter(fn ($m) => str_starts_with($wibDate($m->mutated_at), $monthPrefix))->sum('amount'),
+            ],
         ]);
     }
 
@@ -186,6 +195,10 @@ class DashboardReportsController
             ['Profit Bersih Agen', (int) $completedAgent->sum('net_profit')],
             ['Omzet Penjualan Fisik', (int) $completedPhysical->sum('subtotal')],
             ['Profit Bersih Kasir Fisik', (int) $completedPhysical->sum('total_profit')],
+            ['Biaya Operasional', (int) $mutations->where('mutation_type', 'OPERATIONAL_EXPENSE')->sum('amount')],
+            ['Profit Setelah Operasional', (int) $completedAgent->sum('net_profit')
+                + (int) $completedPhysical->sum('total_profit')
+                - (int) $mutations->where('mutation_type', 'OPERATIONAL_EXPENSE')->sum('amount')],
             ['', ''],
             ['POSISI SALDO AKUN SAAT INI', ''],
         ];
@@ -294,6 +307,10 @@ class DashboardReportsController
         $omzetFisik = (int) $physicalSales->sum('subtotal');
         $profitFisik = (int) $physicalSales->sum('total_profit');
 
+        $biayaOperasional = (int) AccountMutation::where('mutation_type', 'OPERATIONAL_EXPENSE')
+            ->whereBetween('mutated_at', [$startDt, $endDt])
+            ->sum('amount');
+
         $totalHutang = (int) $unpaidAgent->sum(fn ($t) => $t->service_category === 'TARIK_TUNAI'
             ? (int) $t->gross_fee
             : (int) $t->customer_total
@@ -312,7 +329,8 @@ class DashboardReportsController
             '- Penjualan Barang: '.$this->formatRp($omzetFisik),
             '- Profit Barang: '.$this->formatRp($profitFisik),
             '',
-            '*TOTAL PROFIT BERSIH HARI INI: '.$this->formatRp($profitAgen + $profitFisik).'*',
+            'Biaya Operasional: '.$this->formatRp($biayaOperasional),
+            '*TOTAL PROFIT BERSIH HARI INI: '.$this->formatRp($profitAgen + $profitFisik - $biayaOperasional).'*',
             'Hutang Belum Lunas (Aktif): '.$this->formatRp($totalHutang),
             '',
             '*3. POSISI SALDO AKUN*',

@@ -11,6 +11,7 @@ class PhysicalSale extends CamelCaseModel
     {
         return [
             'subtotal' => 'integer',
+            'paid_amount' => 'integer',
             'total_hpp' => 'integer',
             'total_profit' => 'integer',
             'is_debt' => 'boolean',

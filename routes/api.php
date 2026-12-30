@@ -30,6 +30,7 @@ Route::prefix('v1')->group(function () {
         Route::middleware('perm:can_edit_balance')->group(function () {
             Route::post('/cash-accounts', [CashAccountsController::class, 'store']);
             Route::patch('/cash-accounts/{id}', [CashAccountsController::class, 'update']);
+            Route::delete('/cash-accounts/{id}', [CashAccountsController::class, 'destroy']);
             Route::post('/cash-accounts/{id}/adjust-initial', [CashAccountsController::class, 'adjustInitial']);
             Route::post('/cash-accounts/transfer', [CashAccountsController::class, 'transfer']);
             Route::post('/cash-accounts/operational', [CashAccountsController::class, 'operational']);
@@ -51,6 +52,7 @@ Route::prefix('v1')->group(function () {
         Route::post('/agent-transactions', [AgentTransactionsController::class, 'store']);
         Route::post('/agent-transactions/{id}/void', [AgentTransactionsController::class, 'voidTx']);
         Route::post('/agent-transactions/{id}/settle-debt', [AgentTransactionsController::class, 'settleDebt']);
+        Route::post('/agent-transactions/{id}/hand-over-cash', [AgentTransactionsController::class, 'handOverCash']);
 
         // Physical POS & Inventory
         Route::get('/products', [PhysicalPosController::class, 'listProducts']);
@@ -60,6 +62,7 @@ Route::prefix('v1')->group(function () {
         Route::middleware('perm:can_manage_products')->group(function () {
             Route::post('/products', [PhysicalPosController::class, 'createProduct']);
             Route::patch('/products/{id}', [PhysicalPosController::class, 'updateProduct']);
+            Route::post('/products/restock-batch', [PhysicalPosController::class, 'restockBatch']);
             Route::post('/products/{id}/restock', [PhysicalPosController::class, 'restock']);
             Route::post('/products/{id}/opname', [PhysicalPosController::class, 'opname']);
             Route::delete('/products/{id}', [PhysicalPosController::class, 'deleteProduct']);

@@ -32,6 +32,13 @@ class AgentTransactionsService
             throw new NotFoundHttpException('Layanan tidak ditemukan');
         }
 
+        if ($catalog->category === 'FEE') {
+            return $this->createFee($catalog, $dto, $user);
+        }
+        if (empty($dto['sourceAccountId'])) {
+            throw new BadRequestHttpException('Akun sumber wajib dipilih');
+        }
+
         $nominal = (int) $dto['nominal'];
         $tierCalc = $this->adminFeesService->calculate($catalog->id, $nominal);
 
@@ -90,7 +97,13 @@ class AgentTransactionsService
             $customerTotal = $nominal + $adminAgent;
         }
 
+        $cashPending = $isTarik && (bool) ($dto['cashPending'] ?? false);
+        if ($cashPending && $customerName === '') {
+            throw new BadRequestHttpException('Nama pelanggan wajib diisi jika cash belum diambil');
+        }
+
         return DB::transaction(function () use (
+            $cashPending,
             $dto,
             $catalog,
             $nominal,
@@ -135,6 +148,7 @@ class AgentTransactionsService
                 'customer_name' => $customerName !== '' ? $customerName : null,
                 'reference_no' => ! empty($dto['referenceNo']) ? trim((string) $dto['referenceNo']) : null,
                 'notes' => ! empty($dto['notes']) ? trim((string) $dto['notes']) : null,
+                'cash_pending' => $cashPending,
                 'status' => 'COMPLETED',
                 'created_by' => $user->id,
                 'transacted_at' => now(),
@@ -154,7 +168,8 @@ class AgentTransactionsService
                 ];
 
                 $cashOutAmount = $isDebt ? $nominal : ($nominal - $grossFee);
-                if ($cashOutAmount > 0) {
+                // Cash belum diambil: uang baru keluar dari laci saat handOverCash().
+                if ($cashOutAmount > 0 && ! $cashPending) {
                     $suffix = $isDebt ? ' [Hutang Admin]' : '';
                     $mutations[] = [
                         'cashAccountId' => $paymentAccountId,
@@ -198,6 +213,60 @@ class AgentTransactionsService
                 'paymentAccount:id,code,name,type',
                 'creator:id,username,name',
             ])->findOrFail($txRecord->id);
+        });
+    }
+
+    // Fee BRILink / Jasa Transfer: uang masuk seluruhnya profit, bukan omzet (nominal 0).
+    private function createFee(ServiceCatalog $catalog, array $dto, User $user): AgentTransaction
+    {
+        $fee = (int) $dto['nominal'];
+
+        return DB::transaction(function () use ($catalog, $dto, $fee, $user) {
+            $paymentAccountId = $dto['paymentAccountId']
+                ?? CashAccount::where('code', 'LACI_CASH')->value('id');
+            if (! $paymentAccountId) {
+                throw new NotFoundHttpException('Akun Laci Kas default tidak ditemukan');
+            }
+
+            $invoiceNo = $this->generateInvoiceNo();
+            $notes = trim((string) ($dto['notes'] ?? ''));
+            $trx = AgentTransaction::create([
+                'invoice_no' => $invoiceNo,
+                'service_catalog_id' => $catalog->id,
+                'service_category' => $catalog->category,
+                'source_account_id' => null,
+                'payment_account_id' => $paymentAccountId,
+                'nominal' => 0,
+                'admin_bank' => 0,
+                'admin_agent' => $fee,
+                'gross_fee' => $fee,
+                'net_profit' => $fee,
+                'customer_total' => $fee,
+                'is_debt' => false,
+                'debt_paid' => true,
+                'debt_paid_at' => now(),
+                'notes' => $notes !== '' ? $notes : null,
+                'status' => 'COMPLETED',
+                'created_by' => $user->id,
+                'transacted_at' => now(),
+            ]);
+
+            $this->ledgerService->applyMutations([[
+                'cashAccountId' => $paymentAccountId,
+                'direction' => 'IN',
+                'amount' => $fee,
+                'mutationType' => 'AGENT_TRX',
+                'referenceId' => $trx->id,
+                'description' => "{$catalog->name} ({$invoiceNo})",
+                'createdBy' => $user->id,
+            ]]);
+
+            return AgentTransaction::with([
+                'serviceCatalog:id,code,name,category',
+                'sourceAccount:id,code,name,type',
+                'paymentAccount:id,code,name,type',
+                'creator:id,username,name',
+            ])->findOrFail($trx->id);
         });
     }
 
@@ -247,6 +316,40 @@ class AgentTransactionsService
                 'void_reason' => $cleanReason,
                 'voided_at' => now(),
             ]);
+
+            return $trx;
+        });
+    }
+
+    public function handOverCash(string $id, User $user): AgentTransaction
+    {
+        return DB::transaction(function () use ($id, $user) {
+            $trx = AgentTransaction::lockForUpdate()->find($id);
+            if (! $trx) {
+                throw new NotFoundHttpException('Transaksi tidak ditemukan');
+            }
+            if ($trx->status !== 'COMPLETED') {
+                throw new BadRequestHttpException('Transaksi sudah di-void');
+            }
+            if (! $trx->cash_pending) {
+                throw new BadRequestHttpException('Cash transaksi ini sudah diambil');
+            }
+
+            $amount = (int) $trx->nominal - ($trx->is_debt ? 0 : (int) $trx->gross_fee);
+            if ($amount > 0) {
+                $cust = $trx->customer_name ?: '-';
+                $this->ledgerService->applyMutations([[
+                    'cashAccountId' => $trx->payment_account_id,
+                    'direction' => 'OUT',
+                    'amount' => $amount,
+                    'mutationType' => 'AGENT_TRX',
+                    'referenceId' => $trx->id,
+                    'description' => "Cash diambil {$trx->invoice_no} ({$cust})",
+                    'createdBy' => $user->id,
+                ]]);
+            }
+
+            $trx->update(['cash_pending' => false, 'cash_taken_at' => now()]);
 
             return $trx;
         });
